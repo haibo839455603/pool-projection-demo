@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:">
+<title>台球投影教练 · 现场原型</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1412;--panel:#15221d;--line:#304139;--text:#edf5ed;--muted:#b3c7ba;--mint:#92f0bd;--gold:#ffda8b;font:16px/1.55 "PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1320px;margin:auto;padding:36px clamp(16px,4vw,58px)}header{display:flex;align-items:end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:26px}h1{font-size:clamp(28px,4vw,49px);letter-spacing:-.045em;margin:0;line-height:1.15}h2{font-size:19px;margin:0 0 12px}p{margin:7px 0}.sub,.muted{color:var(--muted)}.sub{margin-top:12px}.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,350px);gap:20px}.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:17px}.tools,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.tools{margin-bottom:12px}button,select,.file{border:1px solid #4a6255;border-radius:9px;background:#20332a;color:var(--text);font:inherit;font-size:14px;padding:8px 12px;cursor:pointer}button:hover,.file:hover{background:#2d4639}button:focus-visible,select:focus-visible,.file:focus-within,canvas:focus-visible{outline:2px solid var(--gold);outline-offset:3px}button[aria-pressed=true]{border-color:var(--mint);color:var(--mint)}button:disabled{opacity:.5;cursor:default}.primary{background:var(--mint);color:#102319;border-color:var(--mint);font-weight:700}.primary:hover{background:#bbfad4}.file input{width:1px;height:1px;position:absolute;opacity:0}canvas{display:block;width:100%;aspect-ratio:2;border-radius:8px;touch-action:none;background:#07110e}.legend{display:flex;gap:18px;flex-wrap:wrap;color:var(--muted);font-size:14px;margin-top:11px}.white{color:#fff}.gold{color:var(--gold)}.mint{color:var(--mint)}.status{min-height:50px;font-size:14px;margin-top:12px}.sep{border-top:1px solid var(--line);margin:15px 0}.route{display:block;text-align:left;width:100%;margin:6px 0}.route small{display:block;color:var(--muted)}#projection{position:fixed;inset:0;background:black;display:none;z-index:5;touch-action:none}#projection.active{display:block}#beam{height:100%;width:100%;aspect-ratio:auto;border-radius:0;background:black}#projectHint{position:absolute;top:8px;left:12px;color:white;background:#111;padding:6px 12px;pointer-events:none}#projectExit{position:absolute;right:12px;top:8px}#projectHint[hidden],#projectExit[hidden]{display:none}@media(max-width:850px){.layout{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><h1>台球投影教练</h1><p class="sub">标记球位，计算直线入袋路线，投到真实球台上。</p></div>
+<button id="project" class="primary">全屏投影</button>
+</header>
+<div class="layout">
+<section class="card" aria-label="球台">
+<div class="tools">
+<button id="demo">载入示例球局</button>
+<button id="clear">清空球位</button>
+<label class="file">打开球台照片<input id="photo" type="file" accept="image/*"></label>
+<button id="viewPhoto" hidden>查看照片</button>
+<button id="detect" hidden>识别静止球</button>
+</div>
+<canvas id="table" width="1000" height="500" tabindex="0" aria-label="球台图，可点击标记球位" aria-describedby="status"></canvas>
+<div class="legend"><span class="white">● 白球</span><span class="gold">● 目标球</span><span>● 障碍球</span><span class="mint">━━ 白球路径</span><span class="gold">┅┅ 目标球路径</span></div>
+<p id="status" class="status" aria-live="polite"></p>
+</section>
+<aside class="card">
+<h2>录入球位</h2>
+<div class="row" id="tools">
+<button data-mode="cue" aria-pressed="true">白球</button>
+<button data-mode="target" aria-pressed="false">目标球</button>
+<button data-mode="blocker" aria-pressed="false">障碍球</button>
+<button data-mode="erase" aria-pressed="false">移除</button>
+</div>
+<p class="muted" style="font-size:14px">点击球心。白球只有一颗，可标记多颗目标球与障碍球。</p>
+<div class="sep"></div>
+<label class="row">球台规格 <select id="size"><option value="2286">中式八球常见尺寸 · 2286 mm</option><option value="2540">九尺美式 · 2540 mm</option><option value="1981">七尺美式 · 1981 mm</option></select></label>
+<div class="sep"></div>
+<h2>可选直球线路</h2>
+<div id="routes" aria-live="polite"></div>
+<p class="muted" style="font-size:14px">按切球角度、距离与障碍余量排序。采用 57.15 mm 球径和理想化袋口，可用于瞄准示范。</p>
+</aside>
+</div>
+</main>
+<div id="projection" aria-label="投影画面">
+<canvas id="beam"></canvas>
+<div id="projectHint" hidden>拖动四个角点对齐库边 · C 显示或隐藏角点 · B 黑屏 · Esc 退出</div>
+<button id="projectExit" hidden>退出投影</button>
+</div>
+<script id="geometry">
+const WIDTH=1000, HEIGHT=500;
+const POCKETS=[
+  {x:0,y:0,name:'左上角袋'}, {x:500,y:0,name:'上中袋'}, {x:1000,y:0,name:'右上角袋'},
+  {x:0,y:500,name:'左下角袋'}, {x:500,y:500,name:'下中袋'}, {x:1000,y:500,name:'右下角袋'}
+];
+const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function distanceToSegment(point,a,b){
+  const dx=b.x-a.x,dy=b.y-a.y;
+  const t=Math.max(0,Math.min(1,((point.x-a.x)*dx+(point.y-a.y)*dy)/(dx*dx+dy*dy || 1)));
+  return distance(point,{x:a.x+t*dx,y:a.y+t*dy});
+}
+function inside(p,r=0){return p.x>=r && p.y>=r && p.x<=WIDTH-r && p.y<=HEIGHT-r}
+function solveShots(balls,r){
+  const cue=balls.find(ball=>ball.role==='cue');
+  if(!cue || balls.some((ball,index)=>balls.slice(index+1).some(other=>distance(ball,other)<2*r-0.01)))return [];
+  const results=[];
+  for(const ball of balls.filter(item=>item.role==='target')){
+    for(const pocket of POCKETS){
+      const run=distance(ball,pocket);
+      const dx=(pocket.x-ball.x)/run,dy=(pocket.y-ball.y)/run;
+      const ghost={x:ball.x-2*r*dx,y:ball.y-2*r*dy};
+      const approach=distance(cue,ghost);
+      if(!inside(ghost,r) || approach<0.001)continue;
+      const alignment=((ghost.x-cue.x)*dx+(ghost.y-cue.y)*dy)/approach;
+      if(alignment<0.26 || distanceToSegment(ball,cue,ghost)<2*r-0.01)continue;
+      let clearance=Infinity;
+      for(const other of balls){
+        if(other===cue || other===ball)continue;
+        clearance=Math.min(clearance,distanceToSegment(other,cue,ghost),distanceToSegment(other,ball,pocket));
+      }
+      if(clearance<2*r+1)continue;
+      const angle=Math.acos(Math.min(1,alignment))*180/Math.PI;
+      results.push({ball,pocket,ghost,cue,angle,score:angle*3+(run+approach)*0.055-Math.min(clearance-2*r,45)*0.45});
+    }
+  }
+  return results.sort((a,b)=>a.score-b.score);
+}
+// Solve an eight-equation homography. A null result means the points are degenerate.
+function homography(src,dst){
+  const m=src.flatMap(({x,y},i)=>{
+    const {x:u,y:v}=dst[i];
+    return [[x,y,1,0,0,0,-u*x,-u*y,u],[0,0,0,x,y,1,-v*x,-v*y,v]];
+  });
+  for(let c=0;c<8;c++){
+    let pivot=c;
+    for(let r=c+1;r<8;r++)if(Math.abs(m[r][c])>Math.abs(m[pivot][c]))pivot=r;
+    if(Math.abs(m[pivot][c])<1e-10)return null;
+    [m[c],m[pivot]]=[m[pivot],m[c]];
+    const factor=m[c][c];
+    m[c]=m[c].map(n=>n/factor);
+    for(let r=0;r<8;r++)if(r!==c){
+      const weight=m[r][c];
+      m[r]=m[r].map((n,j)=>n-weight*m[c][j]);
+    }
+  }
+  const [a,b,c,d,e,f,g,h]=m.map(row=>row[8]);
+  return ({x,y})=>({x:(a*x+b*y+c)/(g*x+h*y+1),y:(d*x+e*y+f)/(g*x+h*y+1)});
+}
+function convex(points){
+  const cross=points.map((a,i)=>{
+    const b=points[(i+1)%4],c=points[(i+2)%4];
+    return (b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x);
+  });
+  return cross.every(value=>value>1);
+}
+function detectCandidates(bytes,w,h,map,r){
+  const pixel=(x,y)=>4*(y*w+x);
+  const greens=[];
+  for(let y=10;y<h-10;y+=5)for(let x=10;x<w-10;x+=5){
+    const i=pixel(x,y), rr=bytes[i], gg=bytes[i+1], bb=bytes[i+2];
+    if(gg>rr+12 && gg>bb-10)greens.push((gg-rr)/(rr+gg+bb+1));
+  }
+  if(greens.length<w*h/25*0.35)return null;
+  greens.sort((a,b)=>a-b);
+  const threshold=Math.max(0.045,greens[Math.floor(greens.length/2)]*0.47);
+  const mask=new Uint8Array(w*h);
+  for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){
+    const i=pixel(x,y),rr=bytes[i],gg=bytes[i+1],bb=bytes[i+2];
+    if((gg-rr)/(rr+gg+bb+1)<threshold || bb>gg+14)mask[y*w+x]=1;
+  }
+  const candidates=[];
+  const expected=r*w/WIDTH;
+  for(let p=0;p<mask.length;p++){
+    if(!mask[p])continue;
+    const frontier=[p];mask[p]=0;
+    let sx=0,sy=0,minX=w,minY=h,maxX=0,maxY=0,light=0;
+    for(let j=0;j<frontier.length;j++){
+      const q=frontier[j],x=q%w,y=Math.floor(q/w);
+      minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);
+      sx+=x;sy+=y;
+      light+=Math.min(bytes[q*4],bytes[q*4+1],bytes[q*4+2]);
+      for(const n of [q-1,q+1,q-w,q+w])if(mask[n]){mask[n]=0;frontier.push(n)}
+    }
+    const area=frontier.length, rw=maxX-minX+1,rh=maxY-minY+1;
+    if(area<expected*expected*1.45 || area>expected*expected*5.8 || rw/rh<0.66 || rw/rh>1.51 ||
+       area/(rw*rh)<0.55 || minX<3 || minY<3 || maxX>w-4 || maxY>h-4)continue;
+    const center=map({x:sx/area,y:sy/area});
+    if(inside(center,r))candidates.push({...center,role:'target',light:light/area});
+  }
+  candidates.sort((a,b)=>b.light-a.light);
+  if(candidates[0]?.light>142)candidates[0].role='cue';
+  return candidates.slice(0,16).map(({light,...ball})=>ball);
+}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const surface=$('table'),ctx=surface.getContext('2d');
+const beam=$('beam'),beamCtx=beam.getContext('2d');
+const corners=[{x:0,y:0},{x:WIDTH,y:0},{x:WIDTH,y:HEIGHT},{x:0,y:HEIGHT}];
+const cornerNames=['左上','右上','右下','左下'];
+let balls=[],mode='cue',shots=[],selected=0,photo=null,photoCorners=[],photoView=false;
+let projectionCorners=null,adjusting=false,blackout=false,drag=-1;
+let pendingDetection=false,projectionError='';
+let photoRequest=0;
+const ballRadius=()=>57.15*WIDTH/Number($('size').value)/2;
+const shot=()=>pendingDetection?undefined:shots[selected];
+function drawPath(canvas,p,q,color,width,dash=[]){
+  canvas.strokeStyle=color;canvas.lineWidth=width;canvas.setLineDash(dash);
+  canvas.beginPath();canvas.moveTo(p.x,p.y);canvas.lineTo(q.x,q.y);canvas.stroke();canvas.setLineDash([]);
+}
+function mark(canvas,p,r,fill,border){
+  canvas.beginPath();canvas.arc(p.x,p.y,r,0,Math.PI*2);
+  if(fill){canvas.fillStyle=fill;canvas.fill()}
+  if(border){canvas.strokeStyle=border;canvas.lineWidth=2;canvas.stroke()}
+}
+function pathLines(canvas,route,transform,width=4){
+  const {cue,ghost,ball,pocket}=route;
+  drawPath(canvas,transform(cue),transform(ghost),'#8dffd0',width);
+  drawPath(canvas,transform(ball),transform(pocket),'#ffda78',width,[width*2,width*1.4]);
+  for(const [point,color] of [[ghost,'#8dffd0'],[pocket,'#ffda78']])
+    mark(canvas,transform(point),width*2.1,null,color);
+}
+function renderTable(){
+  ctx.clearRect(0,0,WIDTH,HEIGHT);
+  ctx.fillStyle='#07100b';ctx.fillRect(0,0,WIDTH,HEIGHT);
+  if(photo && photoView){
+    ctx.drawImage(photo.img,photo.x,photo.y,photo.w,photo.h);
+    for(let i=0;i<photoCorners.length;i++){
+      const p=photoCorners[i];
+      if(i)drawPath(ctx,photoCorners[i-1],p,'white',2);
+      mark(ctx,p,8,'#8dffd0');
+      ctx.font='22px sans-serif';ctx.fillStyle='white';ctx.fillText(cornerNames[i],p.x+12,p.y+3);
+    }
+    if(photoCorners.length===4){
+      drawPath(ctx,photoCorners[3],photoCorners[0],'white',2);
+      const transform=homography(corners,photoCorners);
+      if(shot())pathLines(ctx,shot(),transform,3);
+      balls.forEach((ball,index)=>drawBall(ball,index,transform(ball),8));
+    }
+    return;
+  }
+  const felt=ctx.createLinearGradient(0,0,WIDTH,HEIGHT);
+  felt.addColorStop(0,'#266b53');felt.addColorStop(1,'#123b30');ctx.fillStyle=felt;
+  ctx.fillRect(0,0,WIDTH,HEIGHT);
+  for(let x=WIDTH/8;x<WIDTH;x+=WIDTH/8)drawPath(ctx,{x,y:0},{x,y:HEIGHT},'#ffffff10',1);
+  for(let y=HEIGHT/4;y<HEIGHT;y+=HEIGHT/4)drawPath(ctx,{x:0,y},{x:WIDTH,y},'#ffffff10',1);
+  for(const pocket of POCKETS)mark(ctx,pocket,21,'#07130f','#668c77');
+  if(shot())pathLines(ctx,shot(),p=>p);
+  balls.forEach((ball,index)=>drawBall(ball,index,ball,ballRadius()));
+}
+function drawBall(ball,index,p,r){
+  const color={cue:'#fcfdf6',target:'#ffcc62',blocker:'#a8b0d7'}[ball.role];
+  mark(ctx,p,r,color,'#182720');
+  if(ball.role==='target' && r>9){
+    ctx.fillStyle='#2a2216';ctx.font='bold 14px sans-serif';ctx.textAlign='center';
+    ctx.fillText(index+1,p.x,p.y+5);ctx.textAlign='left';
+  }
+}
+function setStatus(message){$('status').textContent=message}
+function refresh(){
+  shots=solveShots(balls,ballRadius());selected=0;
+  render();
+}
+function render(){
+  const panel=$('routes');panel.replaceChildren();
+  if(pendingDetection){
+    const review=document.createElement('button');review.textContent='确认识别球位并计算';review.className='primary';
+    review.onclick=()=>{pendingDetection=false;setStatus('已确认球位。可继续移动、添加或移除球。');refresh()};
+    panel.append(review);
+  }else if(shots.length){
+    shots.slice(0,6).forEach((route,index)=>{
+      const button=document.createElement('button');
+      button.className='route';button.setAttribute('aria-pressed',index===selected);
+      button.textContent=(index===0?'推荐 · ':'')+'目标球 '+(balls.indexOf(route.ball)+1)+' → '+route.pocket.name;
+      const detail=document.createElement('small');detail.textContent='切球角 '+route.angle.toFixed(0)+'°';
+      button.append(detail);
+      button.onclick=()=>{
+        selected=index;
+        [...panel.children].forEach((child,i)=>child.setAttribute('aria-pressed',i===index));
+        renderTable();renderProjection();
+      };
+      panel.append(button);
+    });
+  }else{
+    const p=document.createElement('p');p.className='muted';
+    p.textContent=balls.some(b=>b.role==='cue') && balls.some(b=>b.role==='target')
+      ?'当前球位未找到可用直线。检查球位是否重叠，或改选目标球。':'请放置白球和至少一颗目标球。';
+    panel.append(p);
+  }
+  $('project').textContent=shot()?'全屏投影':'投影校准';
+  $('viewPhoto').hidden=!photo;
+  $('viewPhoto').textContent=photoView?'查看球台图':'查看照片';
+  $('detect').hidden=!photo || photoCorners.length!==4;
+  renderTable();renderProjection();
+}
+function eventPoint(event,canvas){
+  const box=canvas.getBoundingClientRect();
+  return {x:(event.clientX-box.left)*canvas.width/box.width,y:(event.clientY-box.top)*canvas.height/box.height};
+}
+surface.addEventListener('pointerdown',event=>{
+  let p=eventPoint(event,surface);
+  if(photo && photoView){
+    if(photoCorners.length<4){
+      if(p.x<photo.x || p.x>photo.x+photo.w || p.y<photo.y || p.y>photo.y+photo.h)return;
+      const next=[...photoCorners,p];
+      if(next.length===4 && !convex(next)){
+        photoCorners=[];setStatus('角点顺序有误。请按左上、右上、右下、左下重标库边内角。');
+      }else{
+        photoCorners=next;
+        setStatus(next.length===4?'照片标定完成。可手动点球心，或试用静止球识别。':'请点击'+cornerNames[next.length]+'库边内角。');
+      }
+      render();return;
+    }
+    p=homography(photoCorners,corners)(p);
+  }
+  if(!inside(p,ballRadius()))return;
+  const existing=balls.find(ball=>distance(ball,p)<=ballRadius()*1.25);
+  if(mode==='erase'){
+    if(existing)balls=balls.filter(ball=>ball!==existing);
+  }else{
+    const rest=balls.filter(ball=>ball!==existing && !(mode==='cue' && ball.role==='cue'));
+    if(rest.length>=16){setStatus('最多可记录 16 颗球。先移除一颗再添加。');return}
+    if(rest.some(ball=>distance(ball,p)<2*ballRadius())){
+      setStatus('球位与另一颗球重叠，请重新点击球心。');return;
+    }
+    balls=[...rest,{...p,role:mode}];
+  }
+  if(!pendingDetection)setStatus('已更新球位。点击右侧线路可查看其他入袋选择。');
+  refresh();
+});
+$('tools').addEventListener('click',event=>{
+  if(!event.target.dataset.mode)return;
+  mode=event.target.dataset.mode;
+  for(const button of $('tools').children)button.setAttribute('aria-pressed',button.dataset.mode===mode);
+});
+$('size').onchange=refresh;
+$('demo').onclick=()=>{
+  photoRequest++;
+  balls=[{x:330,y:317,role:'cue'},{x:607,y:225,role:'target'},{x:718,y:360,role:'target'},
+    {x:420,y:189,role:'blocker'},{x:570,y:350,role:'blocker'}];
+  photo=null;photoCorners=[];photoView=false;pendingDetection=false;$('photo').value='';
+  setStatus('示例已载入。可点选线路、重标球位，或进入全屏投影。');refresh();
+};
+$('clear').onclick=()=>{balls=[];pendingDetection=false;setStatus('球位已清空。');refresh()};
+$('viewPhoto').onclick=()=>{photoView=!photoView;render()};
+$('photo').onchange=()=>{
+  const file=$('photo').files[0];
+  if(!file)return;
+  if(file.size>24*1024*1024){setStatus('请选择 24 MB 以内的球台照片。');$('photo').value='';return}
+  const request=++photoRequest;
+  const img=new Image(),url=URL.createObjectURL(file);
+  img.onload=()=>{
+    URL.revokeObjectURL(url);
+    if(request!==photoRequest)return;
+    const ratio=Math.min(WIDTH/img.width,HEIGHT/img.height);
+    const w=img.width*ratio,h=img.height*ratio;
+    photo={img,x:(WIDTH-w)/2,y:(HEIGHT-h)/2,w,h};
+    photoCorners=[];balls=[];photoView=true;pendingDetection=false;
+    setStatus('沿球台长边朝上取向，依次点击左上、右上、右下、左下的库边内角。');refresh();
+  };
+  img.onerror=()=>{
+    URL.revokeObjectURL(url);
+    if(request===photoRequest){setStatus('照片无法打开。请使用 JPEG 或 PNG。');$('photo').value=''}
+  };
+  img.src=url;
+};
+$('detect').onclick=()=>{
+  if(balls.length && !confirm('识别将替换当前标记。继续识别？'))return;
+  const fromPhoto=homography(corners,photoCorners);
+  const buffer=document.createElement('canvas');buffer.width=WIDTH;buffer.height=HEIGHT;
+  const sample=buffer.getContext('2d',{willReadFrequently:true});
+  sample.drawImage(photo.img,photo.x,photo.y,photo.w,photo.h);
+  const rgba=sample.getImageData(0,0,WIDTH,HEIGHT).data;
+  const w=600,h=300,flat=new Uint8Array(w*h*4);
+  const map=({x,y})=>({x:x*WIDTH/w,y:y*HEIGHT/h});
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const p=fromPhoto(map({x,y}));
+    const px=Math.max(0,Math.min(WIDTH-1,Math.round(p.x)));
+    const py=Math.max(0,Math.min(HEIGHT-1,Math.round(p.y)));
+    const source=4*(py*WIDTH+px),destination=4*(y*w+x);
+    for(let c=0;c<3;c++)flat[destination+c]=rgba[source+c];
+  }
+  const found=detectCandidates(flat,w,h,map,ballRadius());
+  if(!found?.length){setStatus('未找到可靠球位。识别适用于绿台呢、光线均匀且球体分开。你仍可手动标记。');return}
+  balls=found;pendingDetection=true;photoView=true;
+  setStatus('识别出 '+balls.length+' 个候选球位。请核对白球及各球球心，将不参与击打的球标记为障碍。');refresh();
+};
+function resetProjection(){
+  const w=beam.width,h=beam.height,scale=Math.min(w*0.85/WIDTH,h*0.78/HEIGHT);
+  projectionCorners=corners.map(({x,y})=>({x:w/2+(x-WIDTH/2)*scale,y:h/2+(y-HEIGHT/2)*scale}));
+}
+function renderProjection(){
+  if(!$('projection').classList.contains('active'))return;
+  const w=Math.round(beam.clientWidth*devicePixelRatio),h=Math.round(beam.clientHeight*devicePixelRatio);
+  if(w!==beam.width || h!==beam.height){
+    beam.width=w;beam.height=h;resetProjection();adjusting=true;
+  }
+  beamCtx.fillStyle='black';beamCtx.fillRect(0,0,w,h);
+  const labels=adjusting && !blackout;
+  $('projectHint').hidden=!labels;$('projectExit').hidden=!labels;
+  if(blackout)return;
+  if(!projectionCorners)resetProjection();
+  const transform=homography(corners,projectionCorners);
+  if(shot())pathLines(beamCtx,shot(),transform,Math.max(3,w/330));
+  if(!labels)return;
+  const baseline='拖动四个角点对齐库边 · C 显示或隐藏角点 · B 黑屏 · Esc 退出';
+  $('projectHint').textContent=projectionError || (shot()?baseline:'投影校准 · 拖动四角对齐库边，核对九个十字点 · Esc 退出');
+  for(let i=0;i<4;i++){
+    const p=projectionCorners[i];
+    drawPath(beamCtx,p,projectionCorners[(i+1)%4],'#eee',2,[10,8]);
+    mark(beamCtx,p,10*devicePixelRatio,'#fff','#333');
+  }
+  for(const [a,b] of [[0,2],[1,3]])drawPath(beamCtx,projectionCorners[a],projectionCorners[b],'#ffffff66',1);
+  for(const y of [HEIGHT/4,HEIGHT/2,HEIGHT*3/4]){
+    for(const x of [WIDTH/4,WIDTH/2,WIDTH*3/4]){
+      const p=transform({x,y}), delta=8*devicePixelRatio;
+      drawPath(beamCtx,{x:p.x-delta,y:p.y},{x:p.x+delta,y:p.y},'#fff',2);
+      drawPath(beamCtx,{x:p.x,y:p.y-delta},{x:p.x,y:p.y+delta},'#fff',2);
+    }
+  }
+}
+$('project').onclick=async()=>{
+  $('projection').classList.add('active');adjusting=true;blackout=false;projectionError='';
+  try{await $('projection').requestFullscreen()}catch{
+    projectionError='浏览器未进入全屏。请用浏览器全屏后重新对齐 · C 隐藏角点 · Esc 退出';
+  }
+  renderProjection();
+};
+function exitProjection(){
+  $('projection').classList.remove('active');drag=-1;
+  if(document.fullscreenElement===$('projection'))document.exitFullscreen().catch(()=>{});
+}
+$('projectExit').onclick=exitProjection;
+beam.onpointerdown=event=>{
+  if(!adjusting || blackout)return;
+  const point=eventPoint(event,beam);
+  drag=projectionCorners.findIndex(p=>distance(p,point)<28*devicePixelRatio);
+  if(drag>=0)beam.setPointerCapture(event.pointerId);
+};
+beam.onpointermove=event=>{
+  if(drag<0)return;
+  const p=eventPoint(event,beam);
+  const next=projectionCorners.map((point,index)=>index===drag
+    ?{x:Math.max(0,Math.min(beam.width,p.x)),y:Math.max(0,Math.min(beam.height,p.y))}:point);
+  if(convex(next)){projectionCorners=next;renderProjection()}
+};
+beam.onlostpointercapture=()=>{drag=-1};
+window.addEventListener('resize',renderProjection);
+document.addEventListener('fullscreenchange',()=>{
+  if(!document.fullscreenElement)exitProjection();
+  else renderProjection();
+});
+document.addEventListener('keydown',event=>{
+  if(!$('projection').classList.contains('active'))return;
+  if(event.key==='Escape')exitProjection();
+  if(event.key.toLowerCase()==='c'){adjusting=!adjusting;blackout=false;renderProjection()}
+  if(event.key.toLowerCase()==='b'){blackout=!blackout;renderProjection()}
+});
+$('demo').click();
+</script>
+</body>
+</html>
